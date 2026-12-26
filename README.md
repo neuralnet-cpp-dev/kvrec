@@ -7,6 +7,23 @@
 | 头 | 提供 |
 |----|------|
 | `<kvrec/kvrecord.hpp>` | `kvrec::KeyValueRecord`（UInt / Str / UIntArray / 嵌套 Record）、`KvReadAt`、`kvrec_memory_source` |
+| `<kvrec/mapped_file.hpp>` | `kvrec::MappedFile`：只读整文件内存映射（RAII）——`bytes()` 零拷贝整文件视图、`view_at()` 带界切片、`read_at()` 的 `KvReadAt` 适配、`prefetch()` 页级预取提示 |
+
+`MappedFile` 用于"按绝对偏移随机访问大文件"的场景：映射页由内核页缓存持有且可回收，随机切片成本从
+"每次 `seek`+`read`"降到"页缓存命中"。契约：视图指向映射内部、生命周期不超过对象；被映射文件必须是
+只读产物（本类不加锁、不防截断）；空文件合法。
+
+```cpp
+#include <kvrec/mapped_file.hpp>
+
+auto m = kvrec::MappedFile::open("data.bin");        // exstl::Result<MappedFile>
+if (m)
+{
+    auto rec = kvrec::KeyValueRecord::parse_at(m->read_at(), 8);   // 直接在映射上解析
+    auto head = m->view_at(0, 8);                                  // 零拷贝切片（越界报错）
+    m->prefetch(0, m->size());                                     // 可选：提前把页调进缓存
+}
+```
 
 **v1**（`serialize()`）：内联布局，无版本哨兵——模型 spec 头等既有格式继续用；`Record` 字段 v1 不支持（跳过不写）。
 

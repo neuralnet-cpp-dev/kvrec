@@ -9,8 +9,10 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <vector>
+#include <kvrec/mapped_file.hpp>
 #include <kvrec/kvrecord.hpp>
 
 using kvrec::detail::append_u64;
@@ -203,6 +205,86 @@ void test_v2_relocation_rejected()
     expect(static_cast<bool>(ok_r), "正确基址下同一字节解析成功");
 }
 
+// ── 用例 6：只读映射（MappedFile）────────────────────────────────────
+void write_file(const char* path, const std::string& bytes)
+{
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    ofs.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+void test_mapped_file()
+{
+    std::printf("mapped file:\n");
+    KeyValueRecord rec;
+    rec.set("x", std::uint64_t{5});
+    rec.set("name", std::string("mapped"));
+    rec.set("arr", std::vector<std::uint64_t>{1, 2, 3});
+    const std::string content = std::string("NNVCxxxx") + rec.serialize_v2(8);
+
+    const char* path = "kvrec_mapped_test.bin";
+    write_file(path, content);
+
+    auto mapped_r = kvrec::MappedFile::open(path);
+    expect(static_cast<bool>(mapped_r), "open 成功");
+    if (!mapped_r)
+    {
+        std::remove(path);
+        return;
+    }
+
+    kvrec::MappedFile& m = *mapped_r;
+    expect(m.size() == content.size(), "size 与文件一致");
+    expect(m.bytes() == std::string_view(content), "bytes() 与内容逐字节一致");
+
+    // 切片：命中 / 边界 / 越界
+    auto head_r = m.view_at(0, 4);
+    expect(head_r && *head_r == std::string_view("NNVC"), "view_at 前缀切片");
+    auto tail_r = m.view_at(m.size() - 2, 2);
+    expect(tail_r && tail_r->size() == 2, "view_at 末尾切片");
+    auto zero_r = m.view_at(m.size(), 0);
+    expect(zero_r && zero_r->empty(), "view_at 末端零长合法");
+    expect(!m.view_at(m.size(), 1), "view_at 越过末端报错");
+    expect(!m.view_at(m.size() - 1, 2), "view_at 跨末端报错");
+
+    // 解析适配：经 read_at() 的 parse_at 与内存源等价
+    auto by_mem_r = KeyValueRecord::parse_at(kvrec::kvrec_memory_source(m.bytes()), 8);
+    auto by_map_r = KeyValueRecord::parse_at(m.read_at(), 8);
+    expect(static_cast<bool>(by_map_r), "经 read_at() 的 parse_at 成功");
+    if (by_mem_r && by_map_r)
+    {
+        std::string a, b;
+        std::uint64_t ua = 0, ub = 0;
+        expect(by_mem_r->get("name", a) && by_map_r->get("name", b) && a == b,
+               "read_at() 解析结果与内存源逐值一致");
+        expect(by_mem_r->get("x", ua) && by_map_r->get("x", ub) && ua == ub,
+               "read_at() 的 UInt 逐值一致");
+    }
+
+    // 预取提示不得改变内容、不得崩溃
+    m.prefetch(0, m.size());
+    expect(m.bytes() == std::string_view(content), "prefetch 后内容不变");
+
+    // 移动：搬走句柄后原对象为空、新对象仍可读
+    kvrec::MappedFile moved = std::move(m);
+    expect(moved.bytes() == std::string_view(content), "移动后视图仍有效");
+    expect(m.bytes().empty() && m.size() == 0, "被移动对象的视图已置空");
+
+    // 空文件 / 不存在的文件
+    const char* empty_path = "kvrec_mapped_empty.bin";
+    write_file(empty_path, std::string{});
+    auto empty_r = kvrec::MappedFile::open(empty_path);
+    expect(static_cast<bool>(empty_r) && empty_r->size() == 0 && empty_r->bytes().empty(),
+           "空文件：open 成功且视图为空");
+    if (empty_r) expect(!empty_r->view_at(0, 1), "空文件：任何非零切片报错");
+
+    auto missing_r = kvrec::MappedFile::open("kvrec_mapped_no_such_file.bin");
+    expect(!missing_r, "不存在的文件 → Result 错误");
+    if (!missing_r) std::printf("         （错误信息: %s）\n", missing_r.error().message.c_str());
+
+    std::remove(path);
+    std::remove(empty_path);
+}
+
 }  // namespace
 
 int main()
@@ -213,6 +295,7 @@ int main()
     test_v2_roundtrip();
     test_v2_unknown_type_skipped();
     test_v2_relocation_rejected();
+    test_mapped_file();
     std::printf("\nkvrec_test: %d failure(s)\n", g_failures);
     return g_failures != 0 ? 1 : 0;
 }

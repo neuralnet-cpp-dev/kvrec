@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.20)
-project(kvrec VERSION 0.1.0 LANGUAGES CXX)
+﻿cmake_minimum_required(VERSION 3.20)
+project(kvrec VERSION 0.2.0 LANGUAGES CXX)
 
 # ── 依赖：exSTL（Result / EX_* 宏）──────────────────────────────────────────
 # 嵌入主仓时目标已由主仓 add_subdirectory(exstl) 创建；standalone 时从 sibling
